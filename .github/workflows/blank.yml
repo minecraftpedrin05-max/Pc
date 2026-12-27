@@ -1,13 +1,7 @@
-
 name: Virtual PC Online
 
 on:
   workflow_dispatch:
-    inputs:
-      access_password:
-        description: "Senha para acessar o PC"
-        required: true
-        type: string
 
 jobs:
   build:
@@ -15,32 +9,35 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Atualizar sistema
+      - name: Instalar desktop e XRDP
         run: |
           sudo apt update
-          sudo apt upgrade -y
+          sudo apt install -y xfce4 xfce4-goodies xrdp dbus-x11
 
-      - name: Instalar desktop XFCE
-        run: |
-          sudo apt install -y xfce4 xfce4-goodies
-          sudo apt install -y xrdp dbus-x11
-
-      - name: Configurar senha
+      - name: Criar usuário
         run: |
           sudo useradd -m -s /bin/bash virtualpc || true
-          echo "virtualpc:${{ inputs.access_password }}" | sudo chpasswd
-          sudo usermod -aG sudo virtualpc
+          echo "virtualpc:${{ secrets.PC_PASSWORD }}" | sudo chpasswd
           echo "startxfce4" | sudo tee /home/virtualpc/.xsession
           sudo chown virtualpc:virtualpc /home/virtualpc/.xsession
+          sudo adduser xrdp ssl-cert
 
-      - name: Iniciar serviço remoto
+      - name: Iniciar XRDP
         run: |
           sudo systemctl enable xrdp
           sudo systemctl restart xrdp
-          sudo systemctl status xrdp --no-pager
 
-      - name: Manter runner ativo
+      - name: Instalar Tailscale
         run: |
-          echo "Desktop XFCE instalado."
-          echo "O runner é temporário."
-          sleep 21600
+          curl -fsSL https://tailscale.com/install.sh | sh
+          sudo tailscale up \
+            --auth-key="${{ secrets.TS_AUTHKEY }}" \
+            --hostname=virtualpc
+
+      - name: Mostrar endereço privado
+        run: |
+          tailscale ip -4
+          echo "Usuário: virtualpc"
+
+      - name: Manter PC ligado
+        run: sleep 21600
