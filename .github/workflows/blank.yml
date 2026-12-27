@@ -1,0 +1,46 @@
+
+name: Virtual PC Online
+
+on:
+  workflow_dispatch:
+    inputs:
+      access_password:
+        description: "Senha para acessar o PC"
+        required: true
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Atualizar sistema
+        run: |
+          sudo apt update
+          sudo apt upgrade -y
+
+      - name: Instalar desktop XFCE
+        run: |
+          sudo apt install -y xfce4 xfce4-goodies
+          sudo apt install -y xrdp dbus-x11
+
+      - name: Configurar senha
+        run: |
+          sudo useradd -m -s /bin/bash virtualpc || true
+          echo "virtualpc:${{ inputs.access_password }}" | sudo chpasswd
+          sudo usermod -aG sudo virtualpc
+          echo "startxfce4" | sudo tee /home/virtualpc/.xsession
+          sudo chown virtualpc:virtualpc /home/virtualpc/.xsession
+
+      - name: Iniciar serviço remoto
+        run: |
+          sudo systemctl enable xrdp
+          sudo systemctl restart xrdp
+          sudo systemctl status xrdp --no-pager
+
+      - name: Manter runner ativo
+        run: |
+          echo "Desktop XFCE instalado."
+          echo "O runner é temporário."
+          sleep 21600
