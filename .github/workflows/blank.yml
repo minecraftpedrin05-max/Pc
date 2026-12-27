@@ -13,31 +13,21 @@ jobs:
       - name: Atualizar sistema
         run: |
           sudo apt-get update
-          sudo apt-get upgrade -y
 
-      - name: Instalar XFCE, D-Bus e XRDP
+      - name: Instalar desktop e XRDP
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            xfce4 \
-            xfce4-goodies \
-            xfce4-session \
-            xfce4-panel \
-            xfdesktop4 \
-            xfwm4 \
-            dbus \
-            dbus-x11 \
-            xrdp \
-            xorgxrdp \
-            x11-xserver-utils
+            xfce4 xfce4-session xfce4-panel xfdesktop4 xfwm4 \
+            xfce4-goodies dbus dbus-x11 xrdp xorgxrdp
 
           sudo adduser xrdp ssl-cert || true
 
-      - name: Criar usuário e configurar XFCE
+      - name: Criar usuário
         env:
           PC_PASSWORD: ${{ secrets.PC_PASSWORD }}
         run: |
           if [ -z "$PC_PASSWORD" ]; then
-            echo "::error::Configure PC_PASSWORD nos Secrets do GitHub."
+            echo "::error::Configure PC_PASSWORD nos Secrets."
             exit 1
           fi
 
@@ -47,11 +37,13 @@ jobs:
 
           printf '%s:%s\n' virtualpc "$PC_PASSWORD" | sudo chpasswd
 
-          sudo mkdir -p \
-            /home/virtualpc/.config \
-            /home/virtualpc/.cache \
-            /home/virtualpc/.local/share
+          sudo mkdir -p /home/virtualpc/.config
+          sudo mkdir -p /home/virtualpc/.cache
 
+          sudo chown -R virtualpc:virtualpc /home/virtualpc
+
+      - name: Configurar sessão XFCE
+        run: |
           sudo tee /home/virtualpc/.xsession >/dev/null <<'EOF'
           #!/bin/sh
           unset DBUS_SESSION_BUS_ADDRESS
@@ -62,10 +54,8 @@ jobs:
           EOF
 
           sudo chmod 755 /home/virtualpc/.xsession
-          sudo chown -R virtualpc:virtualpc /home/virtualpc
+          sudo chown virtualpc:virtualpc /home/virtualpc/.xsession
 
-      - name: Configurar inicialização do XRDP
-        run: |
           sudo cp /etc/xrdp/startwm.sh /etc/xrdp/startwm.sh.backup
 
           sudo tee /etc/xrdp/startwm.sh >/dev/null <<'EOF'
@@ -79,20 +69,48 @@ jobs:
 
           sudo chmod 755 /etc/xrdp/startwm.sh
 
+      - name: Verificar instalação
+        run: |
+          echo "===== EXECUTÁVEIS ====="
+          command -v startxfce4
+          command -v xfce4-session
+          command -v dbus-run-session
+          command -v Xorg
+
+          echo "===== CONFIGURAÇÃO ====="
+          ls -la /etc/xdg
+          sudo cat /home/virtualpc/.xsession
+          sudo cat /etc/xrdp/startwm.sh
+
+      - name: Testar XFCE
+        run: |
+          echo "===== TESTE XFCE ====="
+
+          sudo -u virtualpc env \
+            HOME=/home/virtualpc \
+            USER=virtualpc \
+            LOGNAME=virtualpc \
+            XDG_CONFIG_DIRS=/etc/xdg \
+            timeout 20s dbus-run-session -- \
+            startxfce4 || echo "Teste encerrado ou falhou."
+
+          echo "===== FIM DO TESTE ====="
+
       - name: Iniciar XRDP
         run: |
           sudo systemctl enable xrdp
           sudo systemctl enable xrdp-sesman
           sudo systemctl restart xrdp-sesman
           sudo systemctl restart xrdp
+
           sudo systemctl status xrdp --no-pager
 
-      - name: Instalar Tailscale
+      - name: Conectar Tailscale
         env:
           TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
         run: |
           if [ -z "$TS_AUTHKEY" ]; then
-            echo "::error::Configure TS_AUTHKEY nos Secrets do GitHub."
+            echo "::error::Configure TS_AUTHKEY nos Secrets."
             exit 1
           fi
 
@@ -102,37 +120,37 @@ jobs:
             --auth-key="$TS_AUTHKEY" \
             --hostname=virtualpc
 
-      - name: Mostrar endereço
-        run: |
-          echo "===== ENDEREÇO DO PC ====="
+          echo "===== IP DO PC ====="
           sudo tailscale ip -4
-          echo "Usuário: virtualpc"
-          echo "Porta: 3389"
 
       - name: Manter PC ativo
         run: |
           echo "PC virtual iniciado."
           sleep 21600
 
-      - name: Diagnosticar erros
+      - name: Diagnóstico completo
         if: always()
         run: |
-          echo "===== SERVIÇOS ====="
+          echo "===== XRDP ====="
           sudo systemctl status xrdp --no-pager || true
+
+          echo "===== XRDP SESMAN ====="
           sudo systemctl status xrdp-sesman --no-pager || true
 
-          echo "===== LOGS XRDP ====="
-          sudo journalctl -u xrdp -u xrdp-sesman \
-            -n 120 --no-pager || true
+          echo "===== LOGS ====="
+          sudo journalctl \
+            -u xrdp \
+            -u xrdp-sesman \
+            -n 150 \
+            --no-pager || true
 
-          echo "===== CONFIGURAÇÃO XFCE ====="
-          sudo cat /home/virtualpc/.xsession || true
-          sudo cat /etc/xrdp/startwm.sh || true
+          echo "===== LOGS XFCE ====="
+          sudo find /home/virtualpc -maxdepth 5 -type f \
+            \( -name '*.log' -o -name '.xsession-errors' \) \
+            -print -exec tail -n 100 {} \; 2>/dev/null || true
+
+          echo "===== PROCESSOS ====="
+          ps aux | grep -E 'xfce|Xorg|dbus|xrdp' || true
 
           echo "===== PACOTES ====="
           dpkg -l | grep -E 'xfce|dbus|xrdp|xorgxrdp' || true
-
-          echo "===== LOGS DO USUÁRIO ====="
-          sudo find /home/virtualpc -maxdepth 5 -type f \
-            \( -name '*.log' -o -name '.xsession-errors' \) \
-            -print -exec tail -n 80 {} \; 2>/dev/null || true
