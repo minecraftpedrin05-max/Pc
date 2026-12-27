@@ -1,3 +1,4 @@
+
 name: Virtual PC Online
 
 on:
@@ -5,39 +6,77 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
 
     steps:
-      - name: Instalar desktop e XRDP
+      - name: Atualizar sistema
         run: |
-          sudo apt update
-          sudo apt install -y xfce4 xfce4-goodies xrdp dbus-x11
+          sudo apt-get update
+          sudo apt-get upgrade -y
 
-      - name: Criar usuário
+      - name: Instalar desktop XFCE e XRDP
         run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            xfce4 \
+            xfce4-goodies \
+            xfce4-session \
+            xfce4-panel \
+            xfdesktop4 \
+            xfwm4 \
+            dbus-x11 \
+            xrdp \
+            xorgxrdp
+
+          sudo adduser xrdp ssl-cert || true
+
+      - name: Criar usuário e configurar sessão
+        env:
+          PC_PASSWORD: ${{ secrets.PC_PASSWORD }}
+        run: |
+          if [ -z "$PC_PASSWORD" ]; then
+            echo "::error::Configure o Secret PC_PASSWORD."
+            exit 1
+          fi
+
           sudo useradd -m -s /bin/bash virtualpc || true
-          echo "virtualpc:${{ secrets.PC_PASSWORD }}" | sudo chpasswd
-          echo "startxfce4" | sudo tee /home/virtualpc/.xsession
+          printf '%s:%s\n' virtualpc "$PC_PASSWORD" | sudo chpasswd
+
+          echo "exec dbus-launch --exit-with-session startxfce4" | \
+            sudo tee /home/virtualpc/.xsession
+
           sudo chown virtualpc:virtualpc /home/virtualpc/.xsession
-          sudo adduser xrdp ssl-cert
+          sudo chmod 700 /home/virtualpc/.xsession
 
       - name: Iniciar XRDP
         run: |
           sudo systemctl enable xrdp
           sudo systemctl restart xrdp
+          sudo systemctl status xrdp --no-pager
 
-      - name: Instalar Tailscale
+      - name: Instalar e conectar Tailscale
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
         run: |
+          if [ -z "$TS_AUTHKEY" ]; then
+            echo "::error::Configure o Secret TS_AUTHKEY."
+            exit 1
+          fi
+
           curl -fsSL https://tailscale.com/install.sh | sh
+
           sudo tailscale up \
-            --auth-key="${{ secrets.TS_AUTHKEY }}" \
+            --auth-key="$TS_AUTHKEY" \
             --hostname=virtualpc
 
-      - name: Mostrar endereço privado
+      - name: Mostrar informações de conexão
         run: |
-          tailscale ip -4
+          echo "IP privado do PC:"
+          sudo tailscale ip -4
           echo "Usuário: virtualpc"
+          echo "Porta: 3389"
 
-      - name: Manter PC ligado
-        run: sleep 21600
+      - name: Manter sessão ativa
+        run: |
+          echo "PC virtual iniciado."
+          sleep 21600
