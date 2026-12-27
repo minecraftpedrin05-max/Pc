@@ -30,6 +30,12 @@ jobs:
 
           sudo adduser xrdp ssl-cert || true
 
+      - name: Verificar XFCE
+        run: |
+          command -v startxfce4
+          command -v dbus-launch
+          dpkg -l xfce4-session dbus-x11
+
       - name: Criar usuário e configurar sessão
         env:
           PC_PASSWORD: ${{ secrets.PC_PASSWORD }}
@@ -42,11 +48,32 @@ jobs:
           sudo useradd -m -s /bin/bash virtualpc || true
           printf '%s:%s\n' virtualpc "$PC_PASSWORD" | sudo chpasswd
 
-          echo "exec dbus-launch --exit-with-session startxfce4" | \
-            sudo tee /home/virtualpc/.xsession
+          sudo mkdir -p /home/virtualpc/.config
+          sudo mkdir -p /home/virtualpc/.cache
 
-          sudo chown virtualpc:virtualpc /home/virtualpc/.xsession
-          sudo chmod 700 /home/virtualpc/.xsession
+          sudo tee /home/virtualpc/.xsession >/dev/null <<'EOF'
+          #!/bin/sh
+          unset DBUS_SESSION_BUS_ADDRESS
+          unset SESSION_MANAGER
+          export XDG_CONFIG_DIRS=/etc/xdg
+          exec dbus-launch --exit-with-session startxfce4
+          EOF
+
+          sudo chown -R virtualpc:virtualpc /home/virtualpc
+          sudo chmod 755 /home/virtualpc/.xsession
+
+          sudo tee /etc/xrdp/startwm.sh >/dev/null <<'EOF'
+          #!/bin/sh
+          if [ -r /etc/profile ]; then
+            . /etc/profile
+          fi
+          unset DBUS_SESSION_BUS_ADDRESS
+          unset SESSION_MANAGER
+          export XDG_CONFIG_DIRS=/etc/xdg
+          exec dbus-launch --exit-with-session startxfce4
+          EOF
+
+          sudo chmod 755 /etc/xrdp/startwm.sh
 
       - name: Iniciar XRDP
         run: |
@@ -69,14 +96,14 @@ jobs:
             --auth-key="$TS_AUTHKEY" \
             --hostname=virtualpc
 
-      - name: Mostrar informações de conexão
+      - name: Mostrar informações
         run: |
-          echo "IP privado do PC:"
+          echo "IP privado:"
           sudo tailscale ip -4
           echo "Usuário: virtualpc"
           echo "Porta: 3389"
 
-      - name: Manter sessão ativa
+      - name: Manter PC ativo
         run: |
-          echo "PC virtual iniciado."
+          echo "Desktop XFCE iniciado."
           sleep 21600
