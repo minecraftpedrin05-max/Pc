@@ -1,156 +1,109 @@
-
-name: Virtual PC Online
+name: Windows 11 RDP with Roblox Studio
 
 on:
   workflow_dispatch:
+    inputs:
+      session_minutes:
+        description: 'Duração da sessão em minutos (máx. 360)'
+        required: false
+        default: '330'
 
 jobs:
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 360
-
+  rdp:
+    runs-on: windows-latest
+    timeout-minutes: ${{ fromJSON(github.event.inputs.session_minutes || 330) }}
     steps:
-      - name: Atualizar sistema
-        run: |
-          sudo apt-get update
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Instalar desktop e XRDP
+      # 1. Instalar o Tailscale
+      - name: Install Tailscale
         run: |
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            xfce4 xfce4-session xfce4-panel xfdesktop4 xfwm4 \
-            xfce4-goodies dbus dbus-x11 xrdp xorgxrdp
+          $ErrorActionPreference = "Stop"
+          $url = "https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe"
+          $installer = "$env:TEMP\tailscale-setup.exe"
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          Start-Process -FilePath $installer -ArgumentList "/quiet" -Wait
+          Write-Host "Tailscale instalado."
 
-          sudo adduser xrdp ssl-cert || true
-
-      - name: Criar usuário
-        env:
-          PC_PASSWORD: ${{ secrets.PC_PASSWORD }}
+      # 2. Conectar à rede Tailscale
+      - name: Connect Tailscale
         run: |
-          if [ -z "$PC_PASSWORD" ]; then
-            echo "::error::Configure PC_PASSWORD nos Secrets."
+          $ErrorActionPreference = "Stop"
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-${{ github.run_id }} --accept-routes
+          Start-Sleep -Seconds 5
+          $tsIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
+          if (-not $tsIP) { Write-Error "IP do Tailscale não atribuído."; exit 1 }
+          Write-Host "TAILSCALE_IP=$tsIP" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "Tailscale IP: $tsIP"
+
+      # 3. Habilitar o RDP
+      - name: Enable RDP
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          Write-Host "RDP habilitado."
+
+      # 4. Criar usuário RDP com senha aleatória
+      - name: Create RDP user
+        run: |
+          $username = "${{ secrets.RDP_USERNAME }}"
+          # Gera uma senha forte aleatória (16 caracteres)
+          $chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%"
+          $password = -join ((1..16) | ForEach-Object { Get-Random -CharacterSet $chars })
+          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+
+          # Remove usuário antigo, se existir
+          try { Remove-LocalUser -Name $username -ErrorAction SilentlyContinue } catch {}
+
+          New-LocalUser -Name $username -Password $securePass -AccountNeverExpires -PasswordNeverExpires
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $username
+
+          Write-Host "=== CREDENCIAIS RDP ==="
+          Write-Host "Usuário: $username"
+          Write-Host "Senha: $password"
+          Write-Host "IP Tailscale: ${{ env.TAILSCALE_IP }}"
+          Write-Host "======================"
+
+          # Também exibe em variável de ambiente para uso posterior
+          Write-Host "RDP_PASSWORD=$password" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      # 5. Instalar o Roblox Studio
+      - name: Install Roblox Studio
+        run: |
+          $ErrorActionPreference = "Stop"
+          # Tenta instalar via winget; se falhar, baixa o instalador oficial
+          try {
+            winget install -e --id Roblox.RobloxStudio --silent --accept-package-agreements --accept-source-agreements
+          } catch {
+            Write-Host "winget falhou, baixando instalador manualmente..."
+            $studioUrl = "https://www.roblox.com/download/studio"
+            $installer = "$env:USERPROFILE\Desktop\RobloxStudioInstaller.exe"
+            Invoke-WebRequest -Uri $studioUrl -OutFile $installer
+          }
+          Write-Host "Roblox Studio instalado (ou instalador na área de trabalho)."
+
+      # 6. Verificar se o RDP está acessível
+      - name: Verify RDP is reachable
+        run: |
+          $tsIP = "${{ env.TAILSCALE_IP }}"
+          $port = 3389
+          $tcp = New-Object System.Net.Sockets.TcpClient
+          try {
+            $tcp.Connect($tsIP, $port)
+            Write-Host "RDP acessível em $tsIP`:$port"
+          } catch {
+            Write-Error "RDP NÃO acessível em $tsIP`:$port"
             exit 1
-          fi
+          } finally {
+            $tcp.Close()
+          }
 
-          if ! id virtualpc >/dev/null 2>&1; then
-            sudo useradd -m -s /bin/bash virtualpc
-          fi
-
-          printf '%s:%s\n' virtualpc "$PC_PASSWORD" | sudo chpasswd
-
-          sudo mkdir -p /home/virtualpc/.config
-          sudo mkdir -p /home/virtualpc/.cache
-
-          sudo chown -R virtualpc:virtualpc /home/virtualpc
-
-      - name: Configurar sessão XFCE
+      # 7. Manter a sessão viva até o limite de tempo
+      - name: Keep session alive
         run: |
-          sudo tee /home/virtualpc/.xsession >/dev/null <<'EOF'
-          #!/bin/sh
-          unset DBUS_SESSION_BUS_ADDRESS
-          unset SESSION_MANAGER
-          export XDG_CONFIG_DIRS=/etc/xdg
-          export XDG_DATA_DIRS=/usr/local/share:/usr/share
-          exec dbus-run-session -- startxfce4
-          EOF
-
-          sudo chmod 755 /home/virtualpc/.xsession
-          sudo chown virtualpc:virtualpc /home/virtualpc/.xsession
-
-          sudo cp /etc/xrdp/startwm.sh /etc/xrdp/startwm.sh.backup
-
-          sudo tee /etc/xrdp/startwm.sh >/dev/null <<'EOF'
-          #!/bin/sh
-          unset DBUS_SESSION_BUS_ADDRESS
-          unset SESSION_MANAGER
-          export XDG_CONFIG_DIRS=/etc/xdg
-          export XDG_DATA_DIRS=/usr/local/share:/usr/share
-          exec dbus-run-session -- startxfce4
-          EOF
-
-          sudo chmod 755 /etc/xrdp/startwm.sh
-
-      - name: Verificar instalação
-        run: |
-          echo "===== EXECUTÁVEIS ====="
-          command -v startxfce4
-          command -v xfce4-session
-          command -v dbus-run-session
-          command -v Xorg
-
-          echo "===== CONFIGURAÇÃO ====="
-          ls -la /etc/xdg
-          sudo cat /home/virtualpc/.xsession
-          sudo cat /etc/xrdp/startwm.sh
-
-      - name: Testar XFCE
-        run: |
-          echo "===== TESTE XFCE ====="
-
-          sudo -u virtualpc env \
-            HOME=/home/virtualpc \
-            USER=virtualpc \
-            LOGNAME=virtualpc \
-            XDG_CONFIG_DIRS=/etc/xdg \
-            timeout 20s dbus-run-session -- \
-            startxfce4 || echo "Teste encerrado ou falhou."
-
-          echo "===== FIM DO TESTE ====="
-
-      - name: Iniciar XRDP
-        run: |
-          sudo systemctl enable xrdp
-          sudo systemctl enable xrdp-sesman
-          sudo systemctl restart xrdp-sesman
-          sudo systemctl restart xrdp
-
-          sudo systemctl status xrdp --no-pager
-
-      - name: Conectar Tailscale
-        env:
-          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
-        run: |
-          if [ -z "$TS_AUTHKEY" ]; then
-            echo "::error::Configure TS_AUTHKEY nos Secrets."
-            exit 1
-          fi
-
-          curl -fsSL https://tailscale.com/install.sh | sh
-
-          sudo tailscale up \
-            --auth-key="$TS_AUTHKEY" \
-            --hostname=virtualpc
-
-          echo "===== IP DO PC ====="
-          sudo tailscale ip -4
-
-      - name: Manter PC ativo
-        run: |
-          echo "PC virtual iniciado."
-          sleep 21600
-
-      - name: Diagnóstico completo
-        if: always()
-        run: |
-          echo "===== XRDP ====="
-          sudo systemctl status xrdp --no-pager || true
-
-          echo "===== XRDP SESMAN ====="
-          sudo systemctl status xrdp-sesman --no-pager || true
-
-          echo "===== LOGS ====="
-          sudo journalctl \
-            -u xrdp \
-            -u xrdp-sesman \
-            -n 150 \
-            --no-pager || true
-
-          echo "===== LOGS XFCE ====="
-          sudo find /home/virtualpc -maxdepth 5 -type f \
-            \( -name '*.log' -o -name '.xsession-errors' \) \
-            -print -exec tail -n 100 {} \; 2>/dev/null || true
-
-          echo "===== PROCESSOS ====="
-          ps aux | grep -E 'xfce|Xorg|dbus|xrdp' || true
-
-          echo "===== PACOTES ====="
-          dpkg -l | grep -E 'xfce|dbus|xrdp|xorgxrdp' || true
+          $minutes = [int]"${{ github.event.inputs.session_minutes || 330 }}"
+          $seconds = $minutes * 60
+          Write-Host "Sessão ficará ativa por $minutes minutos."
+          Write-Host "Conecte-se AGORA usando o IP e as credenciais exibidas acima."
+          Start-Sleep -Seconds $seconds
